@@ -112,6 +112,39 @@ def prepare_frame(img, w, h, mode, rotate):
     return resize_frame(rotate_frame(img, rotate), w, h, mode)
 
 
+def prepare_frame_np(bgr, w, h, mode, rotate):
+    """Fast version of prepare_frame for video frames (OpenCV BGR array in, PIL RGB image out).
+    Resizes first and rotates the small result, so the big frame is touched only once."""
+    tw, th = (h, w) if rotate in (90, 270) else (w, h)
+    sh, sw = bgr.shape[:2]
+
+    def rs(img, nw, nh):
+        shrink = nw < img.shape[1] or nh < img.shape[0]
+        return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA if shrink else cv2.INTER_CUBIC)
+
+    if mode.startswith("stretch"):
+        out = rs(bgr, tw, th)
+    elif mode.startswith("fill"):
+        sc = max(tw / sw, th / sh)
+        nw, nh = max(tw, round(sw * sc)), max(th, round(sh * sc))
+        big = rs(bgr, nw, nh)
+        x, y = (nw - tw) // 2, (nh - th) // 2
+        out = big[y:y + th, x:x + tw]
+    else:
+        sc = min(tw / sw, th / sh)
+        nw, nh = max(1, round(sw * sc)), max(1, round(sh * sc))
+        out = np.zeros((th, tw, 3), np.uint8)
+        x, y = (tw - nw) // 2, (th - nh) // 2
+        out[y:y + nh, x:x + nw] = rs(bgr, nw, nh)
+    if rotate == 90:
+        out = cv2.rotate(out, cv2.ROTATE_90_CLOCKWISE)
+    elif rotate == 180:
+        out = cv2.rotate(out, cv2.ROTATE_180)
+    elif rotate == 270:
+        out = cv2.rotate(out, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGR2RGB))
+
+
 def encode_jpeg(img, quality):
     buf = io.BytesIO()
     # baseline (non-progressive), 4:2:0 - what the ESP32 JPEG decoder likes best
@@ -175,30 +208,23 @@ def convert(src, dst, width=320, height=240, fps=15.0, quality=70, mode="fill (c
     src_index = 0
     first_ts = None
 
-    with open(tmp, "wb") as f:
+    # Decoding happens here; resizing + JPEG encoding run on all CPU cores at once
+    # (OpenCV and Pillow release Python's lock while they work). Results are written in order.
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    workers = max(2, (os.cpu_count() or 4) - 1)
+    queue = deque()
+
+    def work(frame):
+        img = prepare_frame_np(frame, width, height, mode, rotate)
+        return img, encode_jpeg(img, quality)
+
+    with open(tmp, "wb") as f, ThreadPoolExecutor(workers) as pool:
         f.write(b"\0" * HEADER_SIZE)  # placeholder, rewritten at the end
-        while True:
-            if cancel is not None and cancel.is_set():
-                break
-            ok, frame = cap.read()
-            if not ok:
-                break
-            pos_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-            ts = pos_ms / 1000.0 if pos_ms and pos_ms > 0 else start + src_index / src_fps
-            if first_ts is None:
-                first_ts = ts
-                if ts > next_t:
-                    next_t = ts
-            src_index += 1
-            if ts >= end:
-                break
-            if ts + 1e-6 < next_t:
-                continue  # drop this source frame
-            img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            img = prepare_frame(img, width, height, mode, rotate)
-            data = encode_jpeg(img, quality)
-            # emit once, or several times if target fps > source fps
-            while next_t <= ts + 1e-6:
+
+        def write_out(img, data, reps):
+            nonlocal count, total_bytes, biggest
+            for _ in range(reps):  # several times if target fps > source fps
                 if audio:
                     a0, a1 = round(count * audio_rate / fps), round((count + 1) * audio_rate / fps)
                     chunk = audio[a0:a1].ljust(a1 - a0, b"\x80")  # pad with silence
@@ -212,9 +238,40 @@ def convert(src, dst, width=320, height=240, fps=15.0, quality=70, mode="fill (c
                 count += 1
                 total_bytes += len(data) + 4
                 biggest = max(biggest, len(data))
-                next_t += step
                 if progress:
                     progress(count, total_est, img, len(data))
+
+        while True:
+            if cancel is not None and cancel.is_set():
+                break
+            if not cap.grab():  # decode only; colours are converted later, and only if kept
+                break
+            pos_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+            ts = pos_ms / 1000.0 if pos_ms and pos_ms > 0 else start + src_index / src_fps
+            if first_ts is None:
+                first_ts = ts
+                if ts > next_t:
+                    next_t = ts
+            src_index += 1
+            if ts >= end:
+                break
+            reps = 0
+            while next_t <= ts + 1e-6:
+                reps += 1
+                next_t += step
+            if not reps:
+                continue  # drop this source frame
+            ok, frame = cap.retrieve()
+            if not ok:
+                break
+            queue.append((pool.submit(work, frame), reps))
+            while len(queue) > workers * 3 or (queue and queue[0][0].done()):
+                fut, r = queue.popleft()
+                write_out(*fut.result(), r)
+        while queue:
+            fut, r = queue.popleft()
+            if cancel is None or not cancel.is_set():
+                write_out(*fut.result(), r)
 
         f.seek(0)
         f.write(struct.pack("<4sHHHHII", MAGIC, 2 if audio else VERSION, width, height,
@@ -1384,8 +1441,8 @@ def run_gui():
                 prog.configure(value=100)
                 load_cyda(dst, enc_start=st["start"])
                 S["kind"] = kind
-                set_status(f"Saved {dst}: {result['frames']} frames, {result['seconds']:.1f}s, "
-                           f"{result['bytes'] / 1024 / 1024:.2f} MB.")
+                set_status(f"Saved {os.path.basename(dst)} in {os.path.basename(os.path.dirname(dst)) or dst}: "
+                           f"{result['frames']} frames, {result['seconds']:.1f}s, {result['bytes'] / 1024 / 1024:.2f} MB.")
                 if auto_up_var.get() and host_var.get().strip():
                     send_paths([dst], folder=kind)
         ui(finish)
@@ -1429,7 +1486,7 @@ def run_gui():
             def finish():
                 set_busy(False)
                 prog.configure(value=100 if done else 0)
-                set_status(f"Batch finished: {done} of {len(paths)} saved to {folder}."
+                set_status(f"Batch finished: {done} of {len(paths)} saved in {os.path.basename(folder) or folder}."
                            + ("  (cancelled)" if cancel.is_set() else ""))
                 if failed:
                     messagebox.showerror("Some videos failed", "\n".join(failed))

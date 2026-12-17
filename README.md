@@ -12,6 +12,20 @@ the ready-to-flash firmware (`.bin`) and the Windows app (zip, no install needed
 | **PC app** | `CYD Anim Maker\CYD Anim Maker.exe` | Turns videos and photos into files for the CYD and sends them over WiFi |
 | **CYD firmware** | `cyd/CYDAnimPlayer/` (or the ready `.bin`) | Plays videos and shows photos from the SD card |
 
+## Screenshots
+
+**On the CYD:** start menu, video list with thumbnails, a video playing, photo list
+
+![CYD screens](docs/cyd_overview.png)
+
+**PC app:** converting a video (left: the source, right: what the CYD will show) and the CYD tab with the files on the SD card
+
+![PC app, Video tab](docs/app_video.png)
+
+![PC app, CYD tab](docs/app_cyd.png)
+
+<sub>The CYD screenshots are real firmware output, captured in an ESP32 emulator with demo files.</sub>
+
 ## SD card layout
 
 The CYD makes these folders itself:
@@ -33,6 +47,7 @@ Keep the exe next to its `_internal` folder: it needs those files.
 - **Play** previews the result on the PC.
 
 Good video settings: **320x240, fill, 15 fps, quality 70**.
+Encoding uses all CPU cores: a 30 s 1080p clip takes about 2 seconds.
 
 **Sound:** tick *Sound* (Render Settings > Quality) to include the video's sound. 16000 Hz is a good choice;
 8000 Hz makes smaller files. Quiet sound is boosted automatically. Play in the app also plays the sound.
@@ -93,6 +108,7 @@ Settings in `cyd/CYDAnimPlayer/config.h` (`BOARD_C5 0` = classic ESP32-2432S028R
 - Picture upside down → `SCREEN_FLIP 0` (it is 1 = turned 180° now).
 - Sound: `VOLUME 80` (0-100), `SOUND 0` turns it off, `AUDIO_PIN 26` is the speaker.
 - Photo time → `PHOTO_SECONDS 8`.
+- No SD card? → `USE_FLASH_FS 1` reads `anim/` from the board's flash (LittleFS partition) instead.
 - MJPEG speed → `MJPEG_FPS 15`, or put it in the file name: `cat_24fps.mjpeg`.
   MJPEG has no sound; for sound use the PC app (it makes .cyda files).
 - Red shows blue → `TFT_BGR 1` (0 now). Colors look like a negative (green shows purple) → `TFT_INVERT 1`.

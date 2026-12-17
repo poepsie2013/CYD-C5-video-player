@@ -49,6 +49,9 @@
 #define SD_SPI_HZ    25000000
 #endif
 
+// ---------- storage ----------
+#define USE_FLASH_FS 0           // 1 = read anim/ from the flash (LittleFS) instead of an SD card
+
 // ---------- screen ----------
 #define SCREEN_FLIP  1           // 1 = turn the picture 180 degrees (upside down)
 

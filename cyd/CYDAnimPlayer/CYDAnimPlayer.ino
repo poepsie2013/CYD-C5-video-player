@@ -31,6 +31,17 @@
 #undef MOTOLONG
 #include <PNGdec.h>  // build with -DPNG_MAX_BUFFERED_PIXELS=32770 for PNGs up to 4096 px wide (see README)
 #include "config.h"
+#ifndef USE_FLASH_FS
+#define USE_FLASH_FS 0
+#endif
+#if USE_FLASH_FS
+// files live in the flash's LittleFS partition instead of on an SD card (boards without SD, emulator)
+#include <LittleFS.h>
+#define SD LittleFS
+#define SD_BEGIN() LittleFS.begin(true)
+#else
+#define SD_BEGIN() SD.begin(SD_CS, sdSPI, SD_SPI_HZ)
+#endif
 #if SOUND
 #include <driver/i2s_pdm.h>
 #endif
@@ -53,7 +64,35 @@ Arduino_TFT* gfx = new Arduino_ILI9341(bus, TFT_RST, 0, TFT_INVERT);
 #endif
 
 JPEGDEC jpeg;
-PNG png;
+// thumbnail for the file list (defined up here so Arduino's automatic prototypes can use it)
+const int TH_W = 40, TH_H = 30;
+struct Thumb {
+  String path;
+  uint16_t* px;
+  bool ok;
+};
+
+// The PNG decoder is ~70 KB, so it is made only while a PNG is open (a fixed global
+// doesn't fit in the classic CYD's RAM). pngGet() returns nullptr when memory is short.
+PNG* pngDec = nullptr;
+PNG* pngGet() {
+  if (!pngDec) {
+    if (psramFound()) {
+      void* mem = ps_malloc(sizeof(PNG));
+      if (mem) pngDec = new (mem) PNG();
+    } else {
+      pngDec = new (std::nothrow) PNG();
+    }
+  }
+  return pngDec;
+}
+void pngFree() {  // keep it in PSRAM; give the RAM back on boards without
+  if (pngDec && !psramFound()) {
+    delete pngDec;
+    pngDec = nullptr;
+  }
+}
+#define png (*pngDec)
 
 // ------------------------------------------------------------- .cyda format
 struct __attribute__((packed)) CydaHeader {
@@ -69,13 +108,6 @@ struct __attribute__((packed)) CydaHeader {
   uint8_t reserved[9];
 };
 
-// thumbnail for the file list (defined up here so Arduino's automatic prototypes can use it)
-const int TH_W = 40, TH_H = 30;
-struct Thumb {
-  String path;
-  uint16_t* px;
-  bool ok;
-};
 
 // ------------------------------------------------------------- sound
 // PDM output on AUDIO_PIN, fed by DMA from a ring buffer. The amplifier's input filter turns it into sound.
@@ -633,13 +665,18 @@ bool thumbFromJpeg(uint8_t* buf, size_t len) {
 }
 
 bool thumbFromPng(uint8_t* buf, size_t len) {
-  if (png.openRAM(buf, len, pngToThumb) != PNG_SUCCESS) return false;
+  if (!pngGet()) return false;
+  if (png.openRAM(buf, len, pngToThumb) != PNG_SUCCESS) {
+    pngFree();
+    return false;
+  }
   int w = png.getWidth(), h = png.getHeight();
   tStep = max(1, max((w + TH_W - 1) / TH_W, (h + TH_H - 1) / TH_H));
   tOffX = (TH_W - w / tStep) / 2;
   tOffY = (TH_H - h / tStep) / 2;
   bool ok = png.decode(nullptr, 0) == PNG_SUCCESS;
   png.close();
+  pngFree();
   return ok;
 }
 
@@ -1315,8 +1352,9 @@ int showPhoto(const String& path) {
   String l = path;
   l.toLowerCase();
   if (okRead && l.endsWith(".png")) {
-    int rc = png.openRAM(jpgBuf, len, pngToScreen);
+    int rc = pngGet() ? png.openRAM(jpgBuf, len, pngToScreen) : PNG_MEM_ERROR;
     if (rc != PNG_SUCCESS) {
+      pngFree();
       message(rc == PNG_TOO_BIG ? "PNG too wide" : "Can't open PNG", path.c_str(),
               rc == PNG_TOO_BIG ? "Send it with the PC app (it shrinks it)" : "");
       return waitPhoto() == PLAY_STOP ? PLAY_STOP : PLAY_NEXT;
@@ -1330,6 +1368,7 @@ int showPhoto(const String& path) {
     gfx->fillScreen(RGB565_BLACK);
     png.decode(nullptr, 0);
     png.close();
+    pngFree();
     return waitPhoto();
   }
   if (!okRead || !jpeg.openRAM(jpgBuf, len, drawMCU)) {
@@ -1733,7 +1772,7 @@ void setup() {
   analogWrite(TFT_BL, BRIGHTNESS);
   message("CYD Anim Player", "Starting SD card...");
 
-  while (!SD.begin(SD_CS, sdSPI, SD_SPI_HZ)) {
+  while (!SD_BEGIN()) {
     message("No SD card", "Insert a FAT32 card");
     delay(2000);
   }
