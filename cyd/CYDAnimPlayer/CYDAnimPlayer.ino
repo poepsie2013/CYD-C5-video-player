@@ -218,7 +218,7 @@ void audioPump() {}
 void audioStop() {}
 #endif
 
-enum { PLAY_DONE, PLAY_NEXT, PLAY_STOP, PLAY_MENU };
+enum { PLAY_DONE, PLAY_NEXT, PLAY_STOP, PLAY_MENU, PLAY_HOME };  // MENU = back to the list, HOME = start menu
 enum Mode { M_MENU, M_VID, M_PHOTO, M_WIFI };
 Mode mode = M_MENU;
 bool inList = false;  // Videos/Photos: showing the file list (true) or playing (false)
@@ -1066,13 +1066,19 @@ void service() {
   }
 }
 
-// keeps the web server alive; returns PLAY_STOP / PLAY_NEXT or -1 to keep going
+// tap in the top-right corner while playing = back to the start menu
+const int CORNER = 70;  // size of the corner area in pixels
+bool inCorner() {
+  return evX >= 320 - CORNER && evY >= 0 && evY < CORNER;
+}
+
+// keeps the web server alive; returns PLAY_STOP / PLAY_NEXT / PLAY_MENU / PLAY_HOME or -1 to keep going
 int checkInput() {
   audioPump();
   service();
   if (interrupt) return PLAY_STOP;
   int e = pollInput();
-  if (e == EV_TAP) return PLAY_NEXT;
+  if (e == EV_TAP) return inCorner() ? PLAY_HOME : PLAY_NEXT;
   if (e == EV_HOLD) return PLAY_MENU;
   return -1;
 }
@@ -1327,6 +1333,10 @@ int playMjpeg(const String& path, bool firstLoop) {
   return shown ? PLAY_DONE : PLAY_NEXT;
 }
 
+int afterError(int r) {
+  return r == PLAY_STOP || r == PLAY_HOME ? r : PLAY_NEXT;
+}
+
 int waitPhoto() {
   uint32_t t = millis();
   int in;
@@ -1345,7 +1355,7 @@ int showPhoto(const String& path) {
   if (len > limit || !ensureBuffer(len)) {
     f.close();
     message("Photo too big", path.c_str(), "Make a slideshow with the PC app");
-    return waitPhoto() == PLAY_STOP ? PLAY_STOP : PLAY_NEXT;
+    return afterError(waitPhoto());
   }
   bool okRead = f.read(jpgBuf, len) == len;
   f.close();
@@ -1357,7 +1367,7 @@ int showPhoto(const String& path) {
       pngFree();
       message(rc == PNG_TOO_BIG ? "PNG too wide" : "Can't open PNG", path.c_str(),
               rc == PNG_TOO_BIG ? "Send it with the PC app (it shrinks it)" : "");
-      return waitPhoto() == PLAY_STOP ? PLAY_STOP : PLAY_NEXT;
+      return afterError(waitPhoto());
     }
     int iw = png.getWidth(), ih = png.getHeight();
     setRotation(iw >= ih ? 1 : 0);
@@ -1373,12 +1383,12 @@ int showPhoto(const String& path) {
   }
   if (!okRead || !jpeg.openRAM(jpgBuf, len, drawMCU)) {
     message("Can't open photo", path.c_str());
-    return waitPhoto() == PLAY_STOP ? PLAY_STOP : PLAY_NEXT;
+    return afterError(waitPhoto());
   }
   if (jpeg.getJPEGType() == JPEG_MODE_PROGRESSIVE) {
     jpeg.close();
     message("Progressive JPEG", path.c_str(), "Convert it with the PC app (Photos)");
-    return waitPhoto() == PLAY_STOP ? PLAY_STOP : PLAY_NEXT;
+    return afterError(waitPhoto());
   }
   int iw = jpeg.getWidth(), ih = jpeg.getHeight();
   setRotation(iw >= ih ? 1 : 0);
@@ -1470,7 +1480,7 @@ void runMenu() {
                    String(nP) + (nP == 1 ? " photo" : " photos")};
   drawHeader("CYD Anim");
   for (int i = 0; i < 3; i++) drawTile(i, i == sel, sub[i]);
-  textAt("Tap to open.  While playing: tap = next, hold = list", 160, 218, 1, COL_DIM);
+  textAt("Playing: tap = next, hold = list, top-right = menu", 160, 218, 1, COL_DIM);
   while (true) {
     service();
     if (interrupt || ipText + apMode != sig) return;  // new file / WiFi changed: redraw or play
@@ -1734,6 +1744,11 @@ void runPlayer() {
     for (int r = 0; r < REPEAT_EACH && res == PLAY_DONE; r++) res = playMjpeg(path, r == 0);
   } else {
     for (int r = 0; r < REPEAT_EACH && res == PLAY_DONE; r++) res = playOnce(path, r == 0);
+  }
+  if (res == PLAY_HOME) {  // top-right corner tapped: start menu
+    mode = M_MENU;
+    inList = false;
+    return;
   }
   if (res == PLAY_MENU) {  // held: back to the file list
     inList = true;

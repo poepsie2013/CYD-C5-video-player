@@ -97,7 +97,7 @@ Photos sent with the PC app are always fine: it shrinks them first.
 - Then a **menu** opens: **WiFi**, **Videos** (`anim/vid`), **Photos** (`anim/photo`). Tap one to open it.
 - **Videos / Photos** show a **list of the files with a small preview**: tap a file to play it (then it carries on with the next ones),
   use the arrows on the right to scroll, **Play all** starts at the top, **Back** goes to the menu.
-- While playing: **tap = next**, **hold 1 second = back to the list**.
+- While playing: **tap = next**, **hold 1 second = back to the list**, **tap the top-right corner = start menu**.
 - **WiFi** screen: shows the address, or how to set up WiFi. Buttons: *Back*, *Setup WiFi* / *Reconnect*,
   *Touch setup* (redo the touch calibration).
 - Without touch: the **BOOT** button works too. Short press = next / move the highlight, hold = open / back.
