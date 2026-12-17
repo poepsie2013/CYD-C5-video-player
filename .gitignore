@@ -8,3 +8,6 @@ __pycache__/
 *.part
 # arduino build output
 cyd/CYDAnimPlayer/build/
+
+# test output
+*.cyda
