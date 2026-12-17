@@ -1,0 +1,10 @@
+# built app (goes in the GitHub Release instead)
+CYD Anim Maker/
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+*.part
+# arduino build output
+cyd/CYDAnimPlayer/build/
